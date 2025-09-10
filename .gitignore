@@ -1,0 +1,12 @@
+conversations.json
+__pycache__/
+.venv
+.DS_Store
+.vscode/
+.idea/
+.pytest_cache/
+.coverage
+.coverage.*
+.coverage.xml
+.coverage.json
+.coverage.yaml
