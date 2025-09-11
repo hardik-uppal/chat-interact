@@ -157,20 +157,24 @@ class App {
     
     async loadInitialData() {
         try {
-            // Load all data in parallel
-            const [conversations, suggestions, analytics] = await Promise.all([
+            // Load conversations and suggestions first
+            const [conversations, suggestions] = await Promise.all([
                 this.fetchConversations(),
-                this.fetchSuggestions(),
-                this.fetchAnalytics()
+                this.fetchSuggestions()
             ]);
-            
-            // Update state
-            window.stateManager.setState({
-                conversations,
-                suggestions,
-                analytics
-            });
-            
+
+            // Optimistically set conversations and suggestions
+            window.stateManager.setState({ conversations, suggestions });
+
+            // Fetch analytics separately; don't block UI if it fails
+            try {
+                const analytics = await this.fetchAnalytics();
+                window.stateManager.updateAnalytics(analytics);
+            } catch (err) {
+                console.warn('Analytics load failed, continuing without analytics:', err);
+                window.stateManager.updateAnalytics({});
+            }
+
         } catch (error) {
             console.error('Error loading initial data:', error);
             this.showError('Failed to load initial data. Please refresh the page.');
@@ -184,9 +188,23 @@ class App {
     }
     
     async fetchSuggestions() {
-        const response = await fetch('/api/suggestions');
+        // Pull filters from state to request server-filtered intelligent suggestions
+        const filters = window.stateManager.getState('filters');
+        const params = new URLSearchParams();
+        const algorithm = filters.algorithm || 'hybrid';
+        const threshold = (filters.similarity?.min ?? 0.3);
+        const timeWindow = (filters.timeWindowDays ?? 7);
+        const limit = (filters.limit ?? 50);
+        params.set('algorithm', algorithm);
+        params.set('threshold', threshold);
+        params.set('time_window', timeWindow);
+        params.set('limit', limit);
+        
+        const response = await fetch(`/api/v2/suggestions/intelligent?${params.toString()}`);
         if (!response.ok) throw new Error('Failed to fetch suggestions');
-        return await response.json();
+        const data = await response.json();
+        // Endpoint may return either a list or an object with suggestions
+        return Array.isArray(data) ? data : (data.suggestions || []);
     }
     
     async fetchAnalytics() {
@@ -252,7 +270,9 @@ class App {
         container.innerHTML = suggestions.map((suggestion, index) => `
             <div class="suggestion-item" id="suggestion-${index}" onclick="app.setSuggestionContext(${index})">
                 <div class="suggestion-header">
-                    <span class="similarity-score">${(suggestion.similarity * 100).toFixed(1)}% similar</span>
+                    <span class="similarity-score">${((suggestion.confidence ?? suggestion.similarity) * 100).toFixed(1)}% confidence</span>
+                    ${suggestion.algorithm ? `<span class="algorithm-badge">${this.escapeHtml(suggestion.algorithm)}</span>` : ''}
+                    ${suggestion.auto_approved ? `<span class="auto-approved-badge" title="Auto-approved by threshold">✅ Auto</span>` : ''}
                 </div>
                 <div class="suggestion-content">
                     <strong>Link:</strong>
@@ -271,11 +291,17 @@ class App {
                             </div>
                         </div>
                     </div>
-                    <strong>Reason:</strong> ${this.escapeHtml(suggestion.reason)}
+                    <strong>Reason:</strong> ${this.escapeHtml(suggestion.reason || '')}
                     ${suggestion.common_topics && suggestion.common_topics.length > 0 ? `
                         <div class="topics-list">
                             <strong>Common topics:</strong>
                             ${suggestion.common_topics.map(topic => `<span class="topic-tag">${this.escapeHtml(topic)}</span>`).join('')}
+                        </div>
+                    ` : ''}
+                    ${suggestion.common_entities && suggestion.common_entities.length > 0 ? `
+                        <div class="topics-list">
+                            <strong>Common entities:</strong>
+                            ${suggestion.common_entities.map(ent => `<span class="topic-tag">${this.escapeHtml(ent)}</span>`).join('')}
                         </div>
                     ` : ''}
                 </div>
@@ -295,6 +321,12 @@ class App {
         const container = document.getElementById('analytics-content');
         if (!container || !analytics) return;
         
+        const gs = analytics.graph_statistics || {};
+        const simCount = (gs.similarity_relationships ?? gs.similarity_edges ?? 0);
+        const accepted = (gs.feedback_stats?.accepted ?? 0);
+        const rejected = (gs.feedback_stats?.rejected ?? 0);
+        const pending = (gs.feedback_stats?.pending ?? Math.max(simCount - accepted - rejected, 0));
+
         container.innerHTML = `
             <div class="analytics-grid">
                 <div class="stat-card">
@@ -315,37 +347,37 @@ class App {
                 </div>
             </div>
             
-            ${analytics.graph_statistics ? `
-                <div class="card">
-                    <h3>📊 Graph Statistics</h3>
-                    <div class="analytics-grid">
-                        <div class="stat-card">
-                            <div class="stat-number">${analytics.graph_statistics.conversation_count}</div>
-                            <div class="stat-label">Graph Nodes</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">${analytics.graph_statistics.similarity_relationships}</div>
-                            <div class="stat-label">Similarity Links</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">${analytics.graph_statistics.topic_count}</div>
-                            <div class="stat-label">Topics</div>
-                        </div>
-                        <div class="stat-card">
-                            <div class="stat-number">${analytics.graph_statistics.entity_count}</div>
-                            <div class="stat-label">Entities</div>
-                        </div>
-                    </div>
-                    
-                    ${analytics.graph_statistics.feedback_stats ? `
-                        <div class="feedback-stats">
-                            <span class="feedback-stat accepted">✅ Accepted: ${analytics.graph_statistics.feedback_stats.accepted || 0}</span>
-                            <span class="feedback-stat rejected">❌ Rejected: ${analytics.graph_statistics.feedback_stats.rejected || 0}</span>
-                            <span class="feedback-stat suggested">💡 Pending: ${analytics.graph_statistics.similarity_relationships - (analytics.graph_statistics.feedback_stats.accepted || 0) - (analytics.graph_statistics.feedback_stats.rejected || 0)}</span>
+                    ${analytics.graph_statistics ? `
+                        <div class="card">
+                            <h3>📊 Graph Statistics</h3>
+                            <div class="analytics-grid">
+                                <div class="stat-card">
+                                    <div class="stat-number">${gs.conversation_count ?? 0}</div>
+                                    <div class="stat-label">Graph Nodes</div>
+                                </div>
+                                <div class="stat-card">
+                                    <div class="stat-number">${simCount}</div>
+                                    <div class="stat-label">Similarity Links</div>
+                                </div>
+                                <div class="stat-card">
+                                    <div class="stat-number">${gs.topic_count ?? 0}</div>
+                                    <div class="stat-label">Topics</div>
+                                </div>
+                                <div class="stat-card">
+                                    <div class="stat-number">${gs.entity_count ?? 0}</div>
+                                    <div class="stat-label">Entities</div>
+                                </div>
+                            </div>
+                            
+                            ${gs.feedback_stats ? `
+                                <div class="feedback-stats">
+                                    <span class="feedback-stat accepted">✅ Accepted: ${accepted}</span>
+                                    <span class="feedback-stat rejected">❌ Rejected: ${rejected}</span>
+                                    <span class="feedback-stat suggested">💡 Pending: ${pending}</span>
+                                </div>
+                            ` : ''}
                         </div>
                     ` : ''}
-                </div>
-            ` : ''}
         `;
     }
     
@@ -561,9 +593,15 @@ class App {
         }
     }
     
-    applyFilters() {
-        // Re-display suggestions with current filters
-        this.displaySuggestions();
+    async applyFilters() {
+        // Re-fetch server-filtered suggestions, then display
+        try {
+            const suggestions = await this.fetchSuggestions();
+            window.stateManager.updateSuggestions(suggestions);
+            this.displaySuggestions();
+        } catch (e) {
+            console.error('Error applying filters:', e);
+        }
     }
     
     async refreshCurrentTab() {

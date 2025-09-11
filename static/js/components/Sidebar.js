@@ -55,11 +55,28 @@ class Sidebar {
                 <h3>Filters</h3>
                 <div id="sidebarFilters">
                     <div class="filter-group">
-                        <label for="similarityRange">Similarity Threshold:</label>
-                        <input type="range" id="similarityRange" min="0" max="1" step="0.1" value="0.5">
-                        <span id="similarityValue">0.5</span>
+                        <label for="algorithmFilter">Algorithm:</label>
+                        <select id="algorithmFilter">
+                            <option value="hybrid">Hybrid</option>
+                            <option value="similarity">Similarity</option>
+                            <option value="temporal">Temporal</option>
+                            <option value="keyword">Keyword</option>
+                            <option value="entity">Entity</option>
+                            <option value="all">All</option>
+                        </select>
+                    </div>
+
+                    <div class="filter-group">
+                        <label for="similarityRange">Confidence Threshold:</label>
+                        <input type="range" id="similarityRange" min="0" max="1" step="0.05" value="0.3">
+                        <span id="similarityValue">0.3</span>
                     </div>
                     
+                    <div class="filter-group">
+                        <label for="timeWindowInput">Time Window (days):</label>
+                        <input type="number" id="timeWindowInput" min="1" max="90" step="1" value="7">
+                    </div>
+
                     <div class="filter-group">
                         <label for="statusFilter">Status:</label>
                         <select id="statusFilter">
@@ -177,11 +194,17 @@ class Sidebar {
             if (e.target.id === 'similarityRange') {
                 this.handleSimilarityFilter(e.target.value);
             }
+            if (e.target.id === 'timeWindowInput') {
+                this.handleTimeWindowChange(e.target.value);
+            }
         });
         
         document.addEventListener('change', (e) => {
             if (e.target.id === 'statusFilter') {
                 this.handleStatusFilter(e.target.value);
+            }
+            if (e.target.id === 'algorithmFilter') {
+                this.handleAlgorithmFilter(e.target.value);
             }
         });
         
@@ -336,6 +359,8 @@ class Sidebar {
         const similarityRange = document.getElementById('similarityRange');
         const similarityValue = document.getElementById('similarityValue');
         const statusFilter = document.getElementById('statusFilter');
+        const algorithmFilter = document.getElementById('algorithmFilter');
+        const timeWindowInput = document.getElementById('timeWindowInput');
         
         if (similarityRange && similarityValue) {
             const currentFilters = window.stateManager.getState('filters');
@@ -350,6 +375,16 @@ class Sidebar {
         if (statusFilter) {
             const currentFilters = window.stateManager.getState('filters');
             statusFilter.value = currentFilters.status;
+        }
+
+        if (algorithmFilter) {
+            const currentFilters = window.stateManager.getState('filters');
+            algorithmFilter.value = currentFilters.algorithm || 'hybrid';
+        }
+
+        if (timeWindowInput) {
+            const currentFilters = window.stateManager.getState('filters');
+            timeWindowInput.value = currentFilters.timeWindowDays || 7;
         }
     }
     
@@ -374,6 +409,21 @@ class Sidebar {
         window.stateManager.updateFilters({ status: value });
         
         // Trigger filter update in main app
+        if (window.app && window.app.applyFilters) {
+            window.app.applyFilters();
+        }
+    }
+
+    handleAlgorithmFilter(value) {
+        window.stateManager.updateFilters({ algorithm: value });
+        if (window.app && window.app.applyFilters) {
+            window.app.applyFilters();
+        }
+    }
+
+    handleTimeWindowChange(value) {
+        const days = Math.max(1, parseInt(value || '7', 10));
+        window.stateManager.updateFilters({ timeWindowDays: days });
         if (window.app && window.app.applyFilters) {
             window.app.applyFilters();
         }

@@ -2,6 +2,10 @@ from flask import Flask, render_template, jsonify, request
 from conversation_analyzer import ConversationAnalyzer
 from enhanced_neo4j_manager import EnhancedNeo4jManager
 from minimal_edge_manager import MinimalEdgeManager
+from intelligent_suggestion_engine import IntelligentSuggestionEngine
+from auto_approval_service import AutoApprovalService
+from analytics_engine import AnalyticsEngine
+from user_preferences import get_preferences_manager
 import json
 import os
 import logging
@@ -18,6 +22,10 @@ analyzer = ConversationAnalyzer()
 neo4j_manager = EnhancedNeo4jManager()
 edge_manager = None
 conversations_loaded = False
+intelligent_engine = None
+auto_approval_service = None
+analytics_engine = None
+preferences_manager = None
 
 def initialize_data():
     """Initialize the system with conversation data and enhanced features"""
@@ -39,8 +47,28 @@ def initialize_data():
         if neo4j_connected:
             logger.info("Connected to Neo4j, setting up enhanced features...")
             
-            # Initialize edge manager
+            # Initialize edge manager and intelligent services
             edge_manager = MinimalEdgeManager(neo4j_manager)
+            global intelligent_engine, auto_approval_service, analytics_engine, preferences_manager
+            intelligent_engine = IntelligentSuggestionEngine(
+                analyzer=analyzer,
+                neo4j_manager=neo4j_manager
+            )
+            auto_approval_service = AutoApprovalService(neo4j_manager)
+            # Ensure timestamps exist and index present even on existing DBs
+            try:
+                neo4j_manager.create_standardized_timestamp_index()
+            except Exception as e:
+                logger.warning(f"Could not standardize timestamps: {e}")
+            try:
+                neo4j_manager.create_performance_indexes()
+                neo4j_manager.create_near_indexes()
+            except Exception as e:
+                logger.warning(f"Could not create indexes: {e}")
+
+            # Init analytics and preferences
+            analytics_engine = AnalyticsEngine(neo4j_manager)
+            preferences_manager = get_preferences_manager(neo4j_manager, user_id='default')
             
             # Check if we need to run initial setup
             conversation_count = neo4j_manager.get_conversation_count()
@@ -178,8 +206,30 @@ def get_similar_conversations(conversation_id):
     if not conversations_loaded:
         initialize_data()
     
-    similar = analyzer.find_similar_conversations(conversation_id, limit=10)
-    return jsonify(similar)
+    try:
+        similar_pairs = analyzer.find_similar_conversations(conversation_id, top_k=10)
+        # Transform to UI-friendly shape
+        payload = []
+        for conv, score in similar_pairs:
+            try:
+                payload.append({
+                    'conversation': conv.to_dict(),
+                    'similarity': float(score)
+                })
+            except Exception:
+                # Fallback minimal payload
+                payload.append({
+                    'conversation': {
+                        'id': conv.id,
+                        'title': conv.title,
+                        'created_date': ''
+                    },
+                    'similarity': float(score)
+                })
+        return jsonify(payload)
+    except Exception as e:
+        logger.error(f"Error finding similar conversations: {e}")
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/suggestions')
 def get_suggestions():
@@ -223,6 +273,58 @@ def get_suggestions():
     # Fallback to analyzer suggestions
     suggestions = analyzer.suggest_links()
     return jsonify(suggestions)
+
+@app.route('/api/v2/suggestions/intelligent')
+def get_intelligent_suggestions():
+    global intelligent_engine, auto_approval_service
+    """Enhanced suggestions with multiple algorithms and filtering"""
+    if not conversations_loaded:
+        initialize_data()
+
+    # Query parameters
+    algorithm = request.args.get('algorithm', 'hybrid')
+    threshold = request.args.get('threshold', default=0.3, type=float)
+    time_window = request.args.get('time_window', default=7, type=int)
+    limit = request.args.get('limit', default=50, type=int)
+    offset = request.args.get('offset', default=0, type=int)
+    auto_approve = request.args.get('auto_approve', 'false').lower() == 'true'
+
+    try:
+        if intelligent_engine is None:
+            # Fallback: initialize in case not ready
+            neo_ready = neo4j_manager.driver is not None
+            logger.warning('Intelligent engine not ready; reinitializing...')
+            if neo_ready:
+                # minimal init; reuse analyzer and manager
+                intelligent_engine = IntelligentSuggestionEngine(
+                    analyzer=analyzer,
+                    neo4j_manager=neo4j_manager
+                )
+
+        suggestions = intelligent_engine.generate_suggestions(
+            algorithm=algorithm,
+            threshold=threshold,
+            time_window=time_window,
+            limit=limit,
+            offset=offset,
+            persist=True
+        )
+
+        if auto_approve:
+            if auto_approval_service is None:
+                auto_approval_service = AutoApprovalService(neo4j_manager)
+            approved = auto_approval_service.process_auto_approvals(suggestions, threshold=threshold)
+            return jsonify({
+                'suggestions': suggestions,
+                'auto_approved': len(approved),
+                'auto_approved_ids': approved
+            })
+
+        return jsonify(suggestions)
+
+    except Exception as e:
+        logger.error(f"Error generating intelligent suggestions: {e}")
+        return jsonify({'error': str(e)}), 500
 
 @app.route('/api/feedback', methods=['POST'])
 def submit_feedback():
@@ -345,6 +447,33 @@ def auto_approve_suggestions():
         logger.error(f"Error auto-approving suggestions: {e}")
         return jsonify({'error': str(e)}), 500
 
+@app.route('/api/v2/suggestions/auto-approve', methods=['POST'])
+def auto_approve_suggestions_v2():
+    global auto_approval_service
+    """Auto-approve suggestions (v2 route aligned with design)"""
+    if not conversations_loaded:
+        initialize_data()
+
+    data = request.get_json(silent=True) or {}
+    threshold = data.get('threshold', 0.85)
+    provided_suggestions = data.get('suggestions')  # optional list of suggestion dicts
+
+    try:
+        if auto_approval_service is None:
+            auto_approval_service = AutoApprovalService(neo4j_manager)
+        approved = auto_approval_service.process_auto_approvals(
+            suggestions=provided_suggestions,
+            threshold=threshold
+        )
+        return jsonify({
+            'approved_count': len(approved),
+            'approved': approved,
+            'threshold': threshold
+        })
+    except Exception as e:
+        logger.error(f"Error in v2 auto-approve: {e}")
+        return jsonify({'error': str(e)}), 500
+
 @app.route('/api/v2/edges/candidates')
 def get_auto_approval_candidates():
     """Get candidates for auto-approval"""
@@ -412,4 +541,77 @@ if __name__ == '__main__':
     initialize_data()
     
     # Run the app
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    port = int(os.environ.get('PORT', '5001'))
+    host = os.environ.get('HOST', '0.0.0.0')
+    logger.info(f"Starting server on {host}:{port} (set PORT env to override)")
+    app.run(debug=True, host=host, port=port)
+@app.route('/api/v2/conversations')
+def get_conversations_v2():
+    """Paginated and filterable conversation list (v2)"""
+    if not conversations_loaded:
+        initialize_data()
+    page = request.args.get('page', 1, type=int)
+    page_size = request.args.get('page_size', 50, type=int)
+    q = request.args.get('q', '', type=str).strip().lower()
+    start = max(0, (page - 1) * page_size)
+    end = start + page_size
+    items = analyzer.conversations
+    if q:
+        items = [c for c in items if (q in c.title.lower() or q in c.content.lower() or any(q in t.lower() for t in c.topics))]
+    total = len(items)
+    page_items = [c.to_dict() for c in items[start:end]]
+    return jsonify({'page': page, 'page_size': page_size, 'total': total, 'items': page_items})
+
+@app.route('/api/v2/edges/types')
+def get_edge_types():
+    """Return available edge types and metadata"""
+    data = {
+        'NEXT': {
+            'description': 'Chronological sequence of conversations',
+            'properties': ['gap_minutes', 'day_bucket', 'source', 'version'],
+            'direction': 'directed'
+        },
+        'NEAR': {
+            'description': 'Time-proximity relationships within windows',
+            'properties': ['window', 'gap_minutes', 'source', 'version'],
+            'direction': 'undirected'
+        },
+        'SIMILAR_TO': {
+            'description': 'Content similarity relationships with scores',
+            'properties': ['similarity', 'score', 'status', 'reason', 'algorithm'],
+            'direction': 'directed'
+        },
+        'MENTIONS': {
+            'description': 'Conversation mentions keywords/topics',
+            'properties': ['weight', 'source', 'version'],
+            'direction': 'directed'
+        },
+        'MENTIONS_ENTITY': {
+            'description': 'Conversation mentions entities with types',
+            'properties': ['weight', 'confidence', 'source', 'version'],
+            'direction': 'directed'
+        },
+        'REPHRASE_OF': {
+            'description': 'Indicates near-duplicate / rephrase relationship',
+            'properties': ['similarity_score', 'word_count_diff', 'time_gap_hours', 'confidence', 'source', 'version'],
+            'direction': 'directed'
+        }
+    }
+    return jsonify(data)
+
+@app.route('/api/v2/analytics/realtime')
+def get_realtime_analytics():
+    if not analytics_engine:
+        return jsonify({'error': 'analytics engine not available'}), 503
+    return jsonify(analytics_engine.get_real_time_metrics())
+
+@app.route('/api/v2/preferences', methods=['GET', 'POST'])
+def preferences_api():
+    if not preferences_manager:
+        return jsonify({'error': 'preferences not available'}), 503
+    if request.method == 'GET':
+        return jsonify(preferences_manager.get_all_preferences())
+    else:
+        data = request.get_json(silent=True) or {}
+        ok = preferences_manager.update_preferences(data)
+        return jsonify({'success': ok, 'preferences': preferences_manager.get_all_preferences()})

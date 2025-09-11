@@ -13,9 +13,12 @@ class StateManager {
             activeTab: 'conversations',
             searchQuery: '',
             filters: {
-                similarity: { min: 0, max: 1 },
-                status: 'all',
-                dateRange: { start: null, end: null }
+                similarity: { min: 0.3, max: 1 },
+                status: 'suggested',
+                dateRange: { start: null, end: null },
+                algorithm: 'hybrid',
+                timeWindowDays: 7,
+                limit: 50
             },
             userPreferences: {
                 autoRefresh: true,
@@ -302,6 +305,11 @@ class StateManager {
                 return false;
             }
             
+            // Algorithm filter (if present)
+            if (filters.algorithm && suggestion.algorithm && filters.algorithm !== 'all') {
+                if (suggestion.algorithm !== filters.algorithm) return false;
+            }
+
             // Status filter
             if (filters.status !== 'all' && suggestion.status !== filters.status) {
                 return false;

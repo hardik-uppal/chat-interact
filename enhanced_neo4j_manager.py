@@ -51,7 +51,7 @@ class EnhancedNeo4jManager:
         query = """
         MATCH (c:Conversation)
         WHERE c.timestamp IS NULL AND c.create_time IS NOT NULL
-        SET c.timestamp = datetime({epochSeconds: c.create_time})
+        SET c.timestamp = datetime({epochSeconds: toInteger(c.create_time)})
         """
         self.execute_query(query)
         
@@ -81,6 +81,19 @@ class EnhancedNeo4jManager:
                 self.logger.info(f"Created index: {index_query.split('FOR')[1].split('ON')[0].strip()}")
             except Exception as e:
                 self.logger.warning(f"Index creation failed or already exists: {e}")
+
+    def create_near_indexes(self):
+        """Create helpful indexes for NEAR relationships"""
+        indexes = [
+            "CREATE INDEX near_window_idx IF NOT EXISTS FOR ()-[r:NEAR]-() ON (r.window)",
+            "CREATE INDEX near_gap_idx IF NOT EXISTS FOR ()-[r:NEAR]-() ON (r.gap_minutes)"
+        ]
+        for index_query in indexes:
+            try:
+                self.execute_query(index_query)
+                self.logger.info("Created NEAR relationship index")
+            except Exception as e:
+                self.logger.warning(f"NEAR index may already exist: {e}")
     
     def get_conversation_count(self) -> int:
         """Get total number of conversations"""
@@ -105,6 +118,8 @@ class EnhancedNeo4jManager:
         analytics['conversation_count'] = self.get_conversation_count()
         analytics['total_edges'] = self.get_edge_count()
         analytics['similarity_edges'] = self.get_edge_count('SIMILAR_TO')
+        # Alias for UI compatibility
+        analytics['similarity_relationships'] = analytics['similarity_edges']
         
         # Topic and entity counts
         topic_result = self.execute_single_query("MATCH (t:Topic) RETURN count(t) as count")
@@ -147,8 +162,14 @@ class EnhancedNeo4jManager:
         """Get the date range of conversations"""
         query = """
         MATCH (c:Conversation)
-        WHERE c.timestamp IS NOT NULL
-        RETURN min(c.timestamp) as earliest, max(c.timestamp) as latest
+        WITH CASE 
+                WHEN c.timestamp IS NOT NULL THEN c.timestamp
+                WHEN c.create_time IS NOT NULL THEN datetime({epochSeconds: toInteger(c.create_time)})
+                WHEN c.update_time IS NOT NULL THEN datetime({epochSeconds: toInteger(c.update_time)})
+                ELSE NULL
+             END AS ts
+        WHERE ts IS NOT NULL
+        RETURN min(ts) as earliest, max(ts) as latest
         """
         
         result = self.execute_single_query(query)
@@ -226,7 +247,7 @@ class EnhancedNeo4jManager:
                     create_time: $create_time,
                     update_time: $update_time,
                     word_count: $word_count,
-                    timestamp: datetime({epochSeconds: $create_time})
+                    timestamp: datetime({epochSeconds: toInteger($create_time)})
                 })
                 """
                 
@@ -234,8 +255,8 @@ class EnhancedNeo4jManager:
                     id=conv.id,
                     title=conv.title,
                     content=conv.content,
-                    create_time=conv.create_time,
-                    update_time=conv.update_time,
+                    create_time=int(conv.create_time) if conv.create_time else 0,
+                    update_time=int(conv.update_time) if conv.update_time else 0,
                     word_count=conv.word_count
                 )
         

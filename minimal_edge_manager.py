@@ -18,12 +18,15 @@ class MinimalEdgeManager:
         try:
             # Step 1: Ensure timestamp standardization
             self.neo4j.create_standardized_timestamp_index()
+            self.neo4j.create_performance_indexes()
+            self.neo4j.create_near_indexes()
             
             # Step 2: Create core edges
             self.create_next_edges()
             self.create_near_edges_daily()
             self.create_similarity_edges_enhanced()
             self.create_keyword_mentions()
+            self.create_mentions_entity_edges()
             self.create_rephrase_detection()
             
             self.logger.info("Minimal edge set created successfully!")
@@ -59,8 +62,8 @@ class MinimalEdgeManager:
         return count
     
     def create_near_edges_daily(self):
-        """Create NEAR edges for conversations within the same day"""
-        self.logger.info("Creating NEAR edges (daily)...")
+        """Create NEAR edges (undirected) within the same day with window property"""
+        self.logger.info("Creating NEAR edges (daily window)...")
         
         query = """
         MATCH (c1:Conversation), (c2:Conversation)
@@ -71,10 +74,9 @@ class MinimalEdgeManager:
           AND duration.between(c1.timestamp, c2.timestamp).minutes <= 1440
         WITH c1, c2, duration.between(c1.timestamp, c2.timestamp).minutes AS gap_minutes
         WHERE gap_minutes > 0
-        MERGE (c1)-[r:NEAR]->(c2)
+        MERGE (c1)-[r:NEAR {window: 'day'}]-(c2)
         SET r.gap_minutes = gap_minutes,
             r.day_bucket = date(c1.timestamp),
-            r.proximity_type = 'daily',
             r.source = 'system',
             r.version = $version,
             r.created_at = datetime()
@@ -164,17 +166,35 @@ class MinimalEdgeManager:
             self.logger.info(f"Created {keywords} keywords with {mentions} MENTIONS edges")
             return mentions
         return 0
+
+    def create_mentions_entity_edges(self) -> int:
+        """Create MENTIONS_ENTITY edges from existing MENTIONS->Entity links"""
+        self.logger.info("Creating MENTIONS_ENTITY edges from existing Entity mentions...")
+        query = """
+        MATCH (c:Conversation)-[:MENTIONS]->(e:Entity)
+        MERGE (c)-[r:MENTIONS_ENTITY]->(e)
+        SET r.weight = coalesce(r.weight, 1.0),
+            r.confidence = coalesce(r.confidence, 0.8),
+            r.source = 'system',
+            r.version = $version,
+            r.created_at = coalesce(r.created_at, datetime())
+        RETURN count(r) AS created
+        """
+        result = self.neo4j.execute_query(query, version=self.version)
+        created = result[0]['created'] if result else 0
+        self.logger.info(f"Created {created} MENTIONS_ENTITY edges")
+        return created
     
     def create_rephrase_detection(self):
-        """Create REPHRASES edges for similar conversations with high overlap"""
-        self.logger.info("Creating REPHRASES edges...")
+        """Create REPHRASE_OF edges for similar conversations with high overlap"""
+        self.logger.info("Creating REPHRASE_OF edges...")
         
         query = """
         MATCH (c1:Conversation)-[s:SIMILAR_TO]->(c2:Conversation)
         WHERE s.similarity >= 0.9 
           AND abs(c1.word_count - c2.word_count) <= 100
           AND duration.between(c1.timestamp, c2.timestamp).hours <= 24
-        MERGE (c1)-[r:REPHRASES]->(c2)
+        MERGE (c1)-[r:REPHRASE_OF]->(c2)
         SET r.similarity_score = s.similarity,
             r.word_count_diff = abs(c1.word_count - c2.word_count),
             r.time_gap_hours = duration.between(c1.timestamp, c2.timestamp).hours,
@@ -191,12 +211,12 @@ class MinimalEdgeManager:
         
         result = self.neo4j.execute_query(query, version=self.version)
         count = result[0]['rephrases_created'] if result else 0
-        self.logger.info(f"Created {count} REPHRASES edges")
+        self.logger.info(f"Created {count} REPHRASE_OF edges")
         return count
     
     def get_edge_statistics(self) -> Dict[str, int]:
         """Get statistics for all edge types created by this manager"""
-        edge_types = ['NEXT', 'NEAR', 'SIMILAR_TO', 'MENTIONS', 'REPHRASES']
+        edge_types = ['NEXT', 'NEAR', 'SIMILAR_TO', 'MENTIONS', 'REPHRASE_OF']
         stats = {}
         
         for edge_type in edge_types:
