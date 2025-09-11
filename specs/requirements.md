@@ -101,6 +101,21 @@ This document outlines the requirements for improving the Conversation Analysis 
 - [ ] Collapsible/expandable sidebar for better screen real estate management
 - [ ] Quick action buttons in sidebar for common tasks
 
+### R7: Intelligent Feedback Prioritization
+**Description**: Implement a smart feedback prioritization system that surfaces the most critical edges for user review, creating a tight feedback loop for improved graph completeness.
+
+**User Story**: As a user, I want the system to intelligently prioritize which conversation connections need my attention most, so I can focus on the most impactful decisions first.
+
+**Acceptance Criteria**:
+- [ ] Implement priority scoring algorithm with weighted factors (boundary, uncertainty, coverage, bridge, recency)
+- [ ] Create feedback queues for different contexts (global, time-bounded, topic-focused)
+- [ ] Surface critical edges first: boundary edges, uncertain edges, coverage edges, bridge edges
+- [ ] Provide contextual explanations for why each edge was prioritized
+- [ ] Support batch feedback sessions with 20-50 edges per review
+- [ ] Track feedback impact metrics (cluster stability, coverage improvement, consistency)
+- [ ] Implement subgraph projections for focused feedback sessions
+- [ ] Auto-recompute priorities after feedback to maintain queue quality
+
 ---
 
 ## 🏗️ Technical Requirements
@@ -128,6 +143,13 @@ This document outlines the requirements for improving the Conversation Analysis 
 - Add pagination for large datasets
 - Optimize similarity calculations
 - Background processing for heavy computations
+
+### T5: Feedback Prioritization System
+- Implement Neo4j Graph Data Science algorithms for community detection and centrality
+- Create priority calculation engine with configurable weights
+- Build feedback queue management system with subgraph projections
+- Add feedback impact measurement and analytics
+- Implement batch feedback processing with user experience optimizations
 
 ---
 
@@ -194,6 +216,13 @@ This document outlines the requirements for improving the Conversation Analysis 
 - Keyword-based connections
 - Improved suggestion algorithms
 
+### Phase 2.5: Feedback Prioritization (Week 4-5)
+- Critical edge identification system
+- Priority scoring with weighted factors
+- Feedback queue management
+- Subgraph projection for focused sessions
+- Impact measurement and analytics
+
 ### Phase 3: Advanced Features (Week 5-6)
 - Full state persistence
 - Advanced analytics
@@ -216,6 +245,10 @@ This document outlines the requirements for improving the Conversation Analysis 
 - Number of suggestions to show per page (default: 20)
 - Sidebar default state (expanded/collapsed)
 - Analytics refresh interval (default: real-time)
+- Feedback prioritization weights (boundary: 0.35, uncertainty: 0.25, coverage: 0.20, bridge: 0.15, recency: 0.05)
+- Feedback batch size (default: 20-50 edges per session)
+- Priority threshold for edge surfacing (default: 0.5)
+- Subgraph focus parameters (time windows, topic filters, cluster restrictions)
 
 ### System Configuration
 - Neo4j connection parameters

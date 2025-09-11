@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Conversation Analysis POC</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar -->
+        <div id="sidebarContainer"></div>
+        
+        <!-- Main Content -->
+        <div class="main-content">
+            <!-- Header -->
+            <div class="header">
+                <h1>🔗 Conversation Analysis POC</h1>
+            </div>
+            
+            <!-- Content Area -->
+            <div class="content-area">
+                <!-- Tab Navigation -->
+                <div class="tabs">
+                    <button class="tab active" data-tab="conversations">📚 Conversations</button>
+                    <button class="tab" data-tab="suggestions">💡 Link Suggestions</button>
+                    <button class="tab" data-tab="analytics">📊 Analytics</button>
+                    <button class="tab" data-tab="search">🔍 Search</button>
+                </div>
+
+                <!-- Conversations Tab -->
+                <div class="tab-content active" id="conversations">
+                    <div class="dashboard">
+                        <div class="card">
+                            <h3>📋 All Conversations</h3>
+                            <div id="conversations-list" class="loading">Loading conversations...</div>
+                        </div>
+                        <div class="card">
+                            <h3>🔗 Similar Conversations</h3>
+                            <p>Click on a conversation to see similar ones</p>
+                            <div id="similar-conversations"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Suggestions Tab -->
+                <div class="tab-content" id="suggestions">
+                    <div class="card">
+                        <h3>💡 Suggested Links Between Conversations</h3>
+                        <p>These are automatically generated suggestions based on content similarity and shared topics/entities.</p>
+                        <div id="suggestions-counter" class="loading">Loading suggestions...</div>
+                        <div id="suggestions-list" class="loading">Loading suggestions...</div>
+                    </div>
+                </div>
+
+                <!-- Analytics Tab -->
+                <div class="tab-content" id="analytics">
+                    <div class="card">
+                        <h3>📊 Data Analytics</h3>
+                        <div id="analytics-content" class="loading">Loading analytics...</div>
+                    </div>
+                </div>
+
+                <!-- Search Tab -->
+                <div class="tab-content" id="search">
+                    <div class="card">
+                        <h3>🔍 Search Conversations</h3>
+                        <input type="text" class="search-box" id="search-input" placeholder="Search conversations by title, content, or topics...">
+                        <div id="search-results"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Message Viewer Modal -->
+    <div id="messageModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 class="modal-title" id="modalTitle">Conversation Messages</h3>
+                <button class="close-btn" onclick="app.closeMessageModal()">&times;</button>
+            </div>
+            <div class="modal-body" id="modalBody">
+                <div class="loading">Loading messages...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- JavaScript Components -->
+    <script src="{{ url_for('static', filename='js/store/StateManager.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/components/Sidebar.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/components/App.js') }}"></script>
+</body>
+</html>

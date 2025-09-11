@@ -245,6 +245,10 @@ const Sidebar = {
 | `/api/v2/insights/sentiment` | GET | Sentiment flow analysis | Sentiment change patterns |
 | `/api/v2/insights/goals` | GET | Goal progress tracking | Goal completion analysis |
 | `/api/v2/insights/influence/<id>` | GET | Influence network | Conversation influence graph |
+| `/api/v2/prioritization/queue` | GET | Priority feedback queue | Prioritized edges for user review |
+| `/api/v2/prioritization/score` | POST | Calculate edge priority | Priority scoring for edge batches |
+| `/api/v2/prioritization/subgraph/<context>` | GET | Contextual feedback queue | Time/topic/cluster-focused feedback |
+| `/api/v2/prioritization/metrics` | GET | Feedback impact analysis | Cluster stability, coverage metrics |
 | `/ws/updates` | WebSocket | Real-time updates | Live analytics, suggestion updates |
 
 #### Enhanced Existing Endpoints
@@ -494,6 +498,114 @@ def get_influence_network(conversation_id):
     )
     
     return jsonify(network)
+
+# Edge Prioritization Endpoints (integrates with existing feedback system)
+@app.route('/api/v2/prioritization/queue')
+def get_priority_queue():
+    """Get prioritized edges for user feedback"""
+    context = request.args.get('context', 'global')  # global, recent, topic
+    limit = int(request.args.get('limit', 50))
+    topic = request.args.get('topic', None)
+    days = int(request.args.get('days', 7))
+    
+    # Use existing edge manager with prioritization extension
+    from minimal_edge_manager import MinimalEdgeManager
+    edge_manager = MinimalEdgeManager(neo4j_manager)
+    prioritization_engine = EdgePrioritizationExtension(edge_manager)
+    
+    if context == 'recent':
+        queue = prioritization_engine.get_time_bounded_queue(days=days, limit=limit)
+    elif context == 'topic' and topic:
+        queue = prioritization_engine.get_topic_focused_queue(topic=topic, limit=limit)
+    else:
+        queue = prioritization_engine.get_global_queue(limit=limit)
+    
+    return jsonify({
+        'context': context,
+        'queue': queue,
+        'total_pending': len(queue),
+        'parameters': {
+            'limit': limit,
+            'topic': topic,
+            'days': days
+        }
+    })
+
+@app.route('/api/v2/prioritization/score', methods=['POST'])
+def calculate_edge_priority():
+    """Calculate priority scores for edge batches"""
+    data = request.json
+    edges = data.get('edges', [])
+    
+    feedback_engine = FeedbackPrioritizationEngine(neo4j_manager)
+    
+    # Calculate priority scores
+    scored_edges = []
+    for edge in edges:
+        priority_score = feedback_engine.calculate_priority_score(
+            edge['from_id'], 
+            edge['to_id'],
+            edge.get('similarity_score', 0.5)
+        )
+        
+        scored_edges.append({
+            **edge,
+            'priority_score': priority_score['total_priority'],
+            'priority_breakdown': priority_score['breakdown'],
+            'priority_explanation': priority_score['explanation']
+        })
+    
+    # Sort by priority
+    scored_edges.sort(key=lambda x: x['priority_score'], reverse=True)
+    
+    return jsonify({
+        'scored_edges': scored_edges,
+        'total_edges': len(scored_edges),
+        'avg_priority': sum(e['priority_score'] for e in scored_edges) / len(scored_edges) if scored_edges else 0
+    })
+
+@app.route('/api/v2/prioritization/subgraph/<context>')
+def get_contextual_queue(context):
+    """Get feedback queue for specific subgraph context"""
+    limit = int(request.args.get('limit', 50))
+    
+    feedback_engine = FeedbackPrioritizationEngine(neo4j_manager)
+    
+    if context == 'time-window':
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        queue = feedback_engine.get_time_window_queue(start_date, end_date, limit)
+    elif context == 'cluster':
+        cluster_id = request.args.get('cluster_id')
+        queue = feedback_engine.get_cluster_queue(cluster_id, limit)
+    elif context == 'keyword':
+        keyword = request.args.get('keyword')
+        queue = feedback_engine.get_keyword_queue(keyword, limit)
+    else:
+        return jsonify({'error': f'Unknown context: {context}'}), 400
+    
+    return jsonify({
+        'context': context,
+        'queue': queue,
+        'subgraph_info': feedback_engine.get_subgraph_stats(context)
+    })
+
+@app.route('/api/v2/prioritization/metrics')
+def get_prioritization_metrics():
+    """Get feedback impact analysis"""
+    period_days = int(request.args.get('period_days', 30))
+    
+    feedback_engine = FeedbackPrioritizationEngine(neo4j_manager)
+    
+    metrics = {
+        'cluster_stability': feedback_engine.measure_cluster_stability(period_days),
+        'coverage_improvement': feedback_engine.measure_coverage_improvement(period_days),
+        'consistency_metrics': feedback_engine.measure_consistency(period_days),
+        'pending_edge_quality': feedback_engine.analyze_pending_edge_quality(),
+        'feedback_velocity': feedback_engine.calculate_feedback_velocity(period_days)
+    }
+    
+    return jsonify(metrics)
 ```
 
 ### Intelligent Suggestion Engine
@@ -523,6 +635,185 @@ class IntelligentSuggestionEngine:
     def learn_from_feedback(self, feedback_data):
         """Improve suggestions based on user feedback patterns"""
         pass
+
+class EdgePrioritizationExtension:
+    """Extension to MinimalEdgeManager that adds intelligent feedback prioritization"""
+    
+    def __init__(self, edge_manager):
+        self.edge_manager = edge_manager
+        self.neo4j = edge_manager.neo4j
+        self.priority_weights = {
+            'boundary': 0.35,
+            'uncertainty': 0.25, 
+            'coverage': 0.20,
+            'bridge': 0.15,
+            'recency': 0.05
+        }
+        self.similarity_threshold = 0.55
+        self.uncertainty_margin = 0.20
+    
+    def calculate_priority_score(self, from_id, to_id, similarity_score):
+        """Calculate comprehensive priority score for an edge"""
+        # Get edge metadata
+        edge_data = self.get_edge_metadata(from_id, to_id)
+        
+        # Calculate individual priority factors
+        boundary_score = self.calculate_boundary_score(from_id, to_id)
+        uncertainty_score = self.calculate_uncertainty_score(similarity_score)
+        coverage_score = self.calculate_coverage_score(from_id, to_id)
+        bridge_score = self.calculate_bridge_score(from_id, to_id)
+        recency_score = self.calculate_recency_score(from_id, to_id)
+        
+        # Weighted combination
+        total_priority = (
+            self.priority_weights['boundary'] * boundary_score +
+            self.priority_weights['uncertainty'] * uncertainty_score +
+            self.priority_weights['coverage'] * coverage_score +
+            self.priority_weights['bridge'] * bridge_score +
+            self.priority_weights['recency'] * recency_score
+        )
+        
+        return {
+            'total_priority': total_priority,
+            'breakdown': {
+                'boundary': boundary_score,
+                'uncertainty': uncertainty_score,
+                'coverage': coverage_score,
+                'bridge': bridge_score,
+                'recency': recency_score
+            },
+            'explanation': self.generate_priority_explanation(
+                boundary_score, uncertainty_score, coverage_score, 
+                bridge_score, recency_score
+            )
+        }
+    
+    def get_global_queue(self, limit=100):
+        """Get global priority feedback queue"""
+        query = """
+        MATCH (a:Conversation)-[r:SIMILAR_TO {status:'suggested'}]->(b:Conversation)
+        WHERE r.priority IS NOT NULL
+        RETURN a.id AS from_id, b.id AS to_id, 
+               r.score AS similarity_score, r.priority AS priority_score,
+               a.title AS from_title, b.title AS to_title,
+               a.timestamp AS from_timestamp, b.timestamp AS to_timestamp
+        ORDER BY r.priority DESC
+        LIMIT $limit
+        """
+        return self.neo4j.execute_query(query, limit=limit)
+    
+    def get_time_bounded_queue(self, days=7, limit=50):
+        """Get time-bounded priority queue"""
+        query = """
+        MATCH (a:Conversation)-[r:SIMILAR_TO {status:'suggested'}]->(b:Conversation)
+        WHERE date(a.timestamp) >= date() - duration({days: $days})
+          AND date(b.timestamp) >= date() - duration({days: $days})
+          AND r.priority IS NOT NULL
+        RETURN a.id AS from_id, b.id AS to_id,
+               r.score AS similarity_score, r.priority AS priority_score,
+               a.title AS from_title, b.title AS to_title
+        ORDER BY r.priority DESC
+        LIMIT $limit
+        """
+        return self.neo4j.execute_query(query, days=days, limit=limit)
+    
+    def get_topic_focused_queue(self, topic, limit=50):
+        """Get topic-focused priority queue"""
+        query = """
+        MATCH (a:Conversation)-[:MENTIONS]->(:Keyword {name:$topic}),
+              (b:Conversation)-[:MENTIONS]->(:Keyword {name:$topic}),
+              (a)-[r:SIMILAR_TO {status:'pending'}]->(b)
+        WHERE r.priority IS NOT NULL
+        RETURN a.id AS from_id, b.id AS to_id,
+               r.score AS similarity_score, r.priority AS priority_score,
+               a.title AS from_title, b.title AS to_title
+        ORDER BY r.priority DESC
+        LIMIT $limit
+        """
+        return self.neo4j.execute_query(query, topic=topic, limit=limit)
+    
+    def compute_priority_scores(self):
+        """Compute and store priority scores for all pending edges"""
+        # Community detection for boundary scores
+        self.compute_communities()
+        
+        # Betweenness centrality for bridge scores
+        self.compute_betweenness()
+        
+        # Degree and recency calculations
+        self.compute_degree_and_recency()
+        
+        # Uncertainty calculations
+        self.compute_uncertainty_scores()
+        
+        # Final priority calculation
+        self.compute_final_priorities()
+    
+    def compute_communities(self):
+        """Run community detection for boundary edge identification"""
+        query = """
+        CALL gds.louvain.write({
+          nodeProjection:'Conversation',
+          relationshipProjection:{SIMILAR_TO:{type:'SIMILAR_TO', properties:'score'}},
+          relationshipWeightProperty:'score',
+          writeProperty:'community'
+        })
+        YIELD communityCount, modularity
+        RETURN communityCount, modularity
+        """
+        return self.neo4j.execute_query(query)
+    
+    def compute_betweenness(self):
+        """Compute betweenness centrality for bridge identification"""
+        query = """
+        CALL gds.betweenness.write({
+          nodeProjection:'Conversation',
+          relationshipProjection:'SIMILAR_TO',
+          writeProperty:'betweenness'
+        })
+        YIELD centralityDistribution
+        RETURN centralityDistribution
+        """
+        return self.neo4j.execute_query(query)
+    
+    def compute_final_priorities(self):
+        """Compute final priority scores for all pending edges"""
+        query = """
+        MATCH (a:Conversation)-[r:SIMILAR_TO {status:'suggested'}]->(b:Conversation)
+        WITH r, a, b,
+             CASE WHEN a.community <> b.community THEN 1.0 ELSE 0.0 END AS boundary,
+             CASE WHEN abs(r.score - $threshold) < $margin 
+                  THEN 1.0 - (abs(r.score - $threshold) / $margin) 
+                  ELSE 0.0 END AS uncertainty,
+             (2.0 - (coalesce(a.degree, 0) + coalesce(b.degree, 0)) / 20.0) AS coverage,
+             (coalesce(a.betweenness, 0) + coalesce(b.betweenness, 0)) / 2.0 AS bridge,
+             (coalesce(a.recency, 0) + coalesce(b.recency, 0)) / 2.0 AS recency
+        SET             r.priority_score = $w_boundary * boundary + $w_uncertainty * uncertainty + 
+                        $w_coverage * coverage + $w_bridge * bridge + $w_recency * recency,
+            r.boundary = boundary,
+            r.uncertainty = uncertainty,
+            r.coverage = coverage,
+            r.bridge = bridge,
+            r.recency = recency
+        """
+        
+        return self.neo4j.execute_query(query,
+                                      threshold=self.similarity_threshold,
+                                      margin=self.uncertainty_margin,
+                                      w_boundary=self.priority_weights['boundary'],
+                                      w_uncertainty=self.priority_weights['uncertainty'],
+                                      w_coverage=self.priority_weights['coverage'],
+                                      w_bridge=self.priority_weights['bridge'],
+                                      w_recency=self.priority_weights['recency'])
+    
+    def measure_feedback_impact(self, period_days=30):
+        """Measure the impact of user feedback over time"""
+        return {
+            'cluster_stability': self.measure_cluster_stability(period_days),
+            'coverage_improvement': self.measure_coverage_improvement(period_days),
+            'consistency_metrics': self.measure_consistency(period_days),
+            'pending_edge_quality': self.analyze_pending_edge_quality()
+        }
 ```
 
 ### Real-time Updates Architecture
