@@ -636,5 +636,73 @@ def get_analytics_engine(neo4j_manager: EnhancedNeo4jManager = None, config_mana
     
     if _global_analytics_engine is None and neo4j_manager is not None:
         _global_analytics_engine = AnalyticsEngine(neo4j_manager, config_manager)
-    
+
     return _global_analytics_engine
+
+
+class ZettelkastenAnalytics:
+    """Light‑weight writers for the Zettelkasten build pipeline."""
+
+    def __init__(self, neo4j_manager):
+        self.neo4j = neo4j_manager
+
+    def write_insights(self, output_dir: str = "reports") -> None:
+        """Write insight markdown and suggested links CSV."""
+        import os
+        import csv
+
+        os.makedirs(output_dir, exist_ok=True)
+        nodes = self.neo4j.fetch_nodes()
+        suggestions = self.neo4j.fetch_suggestions()
+        orphans = self.neo4j.fetch_orphans()
+
+        hubs = sorted(nodes, key=lambda n: n.get("pr", 0), reverse=True)[:5]
+        bridges = sorted(nodes, key=lambda n: n.get("btw", 0), reverse=True)[:5]
+        clusters = {}
+        for n in nodes:
+            clusters.setdefault(n.get("community"), []).append(n)
+
+        insight_path = os.path.join(output_dir, "insights.md")
+        with open(insight_path, "w", encoding="utf-8") as f:
+            f.write("# Insights\n\n")
+            f.write("## Hubs\n")
+            for n in hubs:
+                f.write(f"- {n['title']} ({n['id']}) PR={n.get('pr',0):.3f}\n")
+            f.write("\n## Bridges\n")
+            for n in bridges:
+                f.write(f"- {n['title']} ({n['id']}) BTW={n.get('btw',0):.3f}\n")
+            f.write("\n## Clusters\n")
+            for cid, members in clusters.items():
+                f.write(f"- Community {cid}: {len(members)} nodes\n")
+            f.write("\n## Orphans\n")
+            for n in orphans:
+                f.write(f"- {n['title']} ({n['id']})\n")
+
+        # suggested links CSV
+        csv_path = os.path.join(output_dir, "suggested_links.csv")
+        with open(csv_path, "w", newline="", encoding="utf-8") as csvfile:
+            writer = csv.DictWriter(csvfile, fieldnames=["source", "target", "score"])
+            writer.writeheader()
+            writer.writerows(suggestions)
+
+    def write_mocs(self, output_dir: str = "reports/mocs", min_size: int = 5) -> None:
+        import os
+
+        nodes = self.neo4j.fetch_nodes()
+        clusters = {}
+        for n in nodes:
+            clusters.setdefault(n.get("community"), []).append(n)
+
+        os.makedirs(output_dir, exist_ok=True)
+        index_path = os.path.join(output_dir, "_index.md")
+        with open(index_path, "w", encoding="utf-8") as idx:
+            idx.write("# Maps of Content\n\n")
+            for cid, members in clusters.items():
+                if len(members) < min_size:
+                    continue
+                moc_filename = f"MOC-{cid}.md"
+                idx.write(f"- [[{moc_filename}|Community {cid} ({len(members)} conversations)]]\n")
+                with open(os.path.join(output_dir, moc_filename), "w", encoding="utf-8") as moc:
+                    moc.write(f"# Community {cid}\n\n")
+                    for n in sorted(members, key=lambda x: x.get("pr", 0), reverse=True):
+                        moc.write(f"- {n['title']} ({n['id']})\n")

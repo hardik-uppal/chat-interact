@@ -12,6 +12,30 @@ This POC demonstrates how to analyze conversation data to find similarities betw
 - **Analytics Dashboard**: Visual insights into your conversation data
 - **Search**: Find conversations by content, topics, or entities
 
+## 🧠 Zettelkasten Pipeline
+
+The repository now includes a command line pipeline that builds a Zettelkasten
+graph from a simple ``conversations.json`` file. It computes similarities,
+loads the data into Neo4j, runs Graph Data Science algorithms and writes a
+handful of reports and Maps of Content.
+
+```bash
+python zk_build.py conversations.json
+```
+
+Reports are written to the ``reports`` directory and include:
+
+* ``reports/insights.md`` – hubs, bridges, cluster sizes and orphan notes
+* ``reports/suggested_links.csv`` – suggested ``SIMILAR_TO`` edges
+* ``reports/mocs/_index.md`` and ``reports/mocs/MOC-<community>.md`` – Map of
+  Content files for large clusters
+
+Environment variables:
+
+* ``NEO4J_URI`` – Bolt URI (defaults to ``bolt://localhost:7687``)
+* ``NEO4J_USER`` / ``NEO4J_PASSWORD`` – credentials
+* ``SIM_TOPK`` / ``SIM_MIN_SCORE`` – similarity edge parameters
+
 ## 🛠️ Setup
 
 ### Prerequisites

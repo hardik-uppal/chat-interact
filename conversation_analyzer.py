@@ -295,3 +295,83 @@ class ConversationAnalyzer:
             'top_entities': [{'entity': entity, 'frequency': freq} for entity, freq in top_entities],
             'conversations_with_content': len([c for c in self.conversations if c.word_count > 50])
         }
+
+
+class ZettelkastenAnalyzer:
+    """Lightweight analyzer used by the Zettelkasten pipeline.
+
+    This helper focuses on a simplified processing flow:
+    - normalise incoming conversation items
+    - compute sentence embeddings
+    - derive top-k similarity edges
+    The heavier :class:`ConversationAnalyzer` above is retained for the web
+    application, while this class keeps the build pipeline dependencies small
+    and deterministic.
+    """
+
+    def __init__(self, model_name: str = "all-MiniLM-L6-v2",
+                 sim_topk: int = 5, sim_min_score: float = 0.3):
+        self.model = SentenceTransformer(model_name)
+        self.sim_topk = sim_topk
+        self.sim_min_score = sim_min_score
+
+    @staticmethod
+    def _normalise_item(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
+        """Apply the input contract normalisation rules."""
+        import hashlib
+        item_id = item.get("id")
+        if not item_id:
+            stable = (item.get("text", "") + str(idx)).encode("utf-8")
+            item_id = hashlib.sha256(stable).hexdigest()[:12]
+        title = item.get("title") or f"Conversation {idx}"
+        created = item.get("created")
+        if not created:
+            created = datetime.utcnow().replace(microsecond=0).isoformat()
+        text = item.get("text", "")
+        return {"id": str(item_id), "title": title, "created": created, "text": text}
+
+    def process(self, items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Process items returning nodes and similarity edges.
+
+        Parameters
+        ----------
+        items: list
+            Raw conversation dictionaries.
+
+        Returns
+        -------
+        nodes: list of dicts
+            Normalised nodes with embeddings removed (they are not serialisable)
+        sim_edges: list of dicts
+            ``{"source": id1, "target": id2, "score": float}``
+        """
+
+        if not items:
+            return [], []
+
+        nodes = [self._normalise_item(it, idx) for idx, it in enumerate(items)]
+        texts = [f"{n['title']}. {n['text']}" for n in nodes]
+        embeddings = self.model.encode(texts)
+
+        # compute cosine similarity matrix
+        sim_matrix = cosine_similarity(embeddings)
+        edges: List[Dict[str, Any]] = []
+        for i, node in enumerate(nodes):
+            sims = [
+                (j, float(sim_matrix[i][j]))
+                for j in range(len(nodes)) if j != i
+            ]
+            sims.sort(key=lambda x: x[1], reverse=True)
+            added = 0
+            for j, score in sims:
+                if added >= self.sim_topk or score < self.sim_min_score:
+                    break
+                score = max(0.0, min(1.0, score))  # clamp
+                edges.append({
+                    "source": node["id"],
+                    "target": nodes[j]["id"],
+                    "score": round(score, 4)
+                })
+                added += 1
+
+        return nodes, edges

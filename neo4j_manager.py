@@ -305,3 +305,107 @@ class Neo4jManager:
                 'similarity_ranges': [dict(record) for record in similarity_ranges],
                 'most_feedback_conversations': [dict(record) for record in most_feedback_conversations]
             }
+
+
+class ZKNeo4jManager:
+    """Helper methods for the Zettelkasten build pipeline."""
+
+    def __init__(self, uri: str, user: str, password: str):
+        self.driver = GraphDatabase.driver(uri, auth=(user, password))
+
+    def close(self):
+        self.driver.close()
+
+    def ensure_constraints(self) -> None:
+        with self.driver.session() as session:
+            session.run(
+                "CREATE CONSTRAINT conversation_id IF NOT EXISTS FOR (c:Conversation) REQUIRE c.id IS UNIQUE"
+            )
+            session.run(
+                "CREATE CONSTRAINT tag_name IF NOT EXISTS FOR (t:Tag) REQUIRE t.name IS UNIQUE"
+            )
+
+    def upsert_conversations(self, nodes: List[Dict[str, Any]]) -> None:
+        query = (
+            "UNWIND $rows AS row "
+            "MERGE (c:Conversation {id: row.id}) "
+            "SET c.title=row.title, c.text=row.text, c.created=row.created"
+        )
+        rows = [
+            {
+                "id": n["id"],
+                "title": n.get("title"),
+                "text": n.get("text"),
+                "created": n.get("created"),
+            }
+            for n in nodes
+        ]
+        with self.driver.session() as session:
+            session.run(query, rows=rows)
+
+    def upsert_similarity_edges(self, edges: List[Dict[str, Any]]) -> None:
+        query = (
+            "UNWIND $rows AS row "
+            "MATCH (a:Conversation {id: row.source}) "
+            "MATCH (b:Conversation {id: row.target}) "
+            "MERGE (a)-[r:SIMILAR_TO]->(b) "
+            "SET r.score=row.score, r.cost=row.cost"
+        )
+        rows = []
+        for e in edges:
+            score = max(0.0, min(1.0, float(e["score"])))
+            rows.append({
+                "source": e["source"],
+                "target": e["target"],
+                "score": score,
+                "cost": 1.0 - score + 1e-6,
+            })
+        with self.driver.session() as session:
+            session.run(query, rows=rows)
+
+    def run_gds(self) -> None:
+        """Run Louvain, PageRank and Betweenness using GDS and write back results."""
+        with self.driver.session() as session:
+            session.run("CALL gds.graph.drop('zk', false) YIELD graphName")
+            session.run(
+                """
+                CALL gds.graph.project(
+                    'zk',
+                    'Conversation',
+                    {SIMILAR_TO: {orientation:'UNDIRECTED', properties:{cost:{property:'cost'}}}}
+                )
+                """
+            )
+            session.run(
+                "CALL gds.louvain.write('zk',{relationshipWeightProperty:'cost',writeProperty:'community'}) YIELD communityCount"
+            )
+            session.run(
+                "CALL gds.pageRank.write('zk',{relationshipWeightProperty:'cost',writeProperty:'pr'}) YIELD nodePropertiesWritten"
+            )
+            session.run(
+                "CALL gds.betweenness.write('zk',{relationshipWeightProperty:'cost',writeProperty:'btw'}) YIELD nodePropertiesWritten"
+            )
+            session.run("CALL gds.graph.drop('zk') YIELD graphName")
+
+    def fetch_nodes(self) -> List[Dict[str, Any]]:
+        with self.driver.session() as session:
+            result = session.run(
+                "MATCH (c:Conversation) RETURN c.id as id, c.title as title, c.community as community, c.pr as pr, c.btw as btw"
+            )
+            return [dict(r) for r in result]
+
+    def fetch_suggestions(self, min_score: float = 0.5) -> List[Dict[str, Any]]:
+        with self.driver.session() as session:
+            result = session.run(
+                "MATCH (a:Conversation)-[r:SIMILAR_TO]->(b:Conversation) "
+                "WHERE r.score >= $min RETURN a.id as source, b.id as target, r.score as score",
+                min=min_score,
+            )
+            return [dict(r) for r in result]
+
+    def fetch_orphans(self) -> List[Dict[str, Any]]:
+        with self.driver.session() as session:
+            result = session.run(
+                "MATCH (c:Conversation) WHERE NOT (c)--() RETURN c.id as id, c.title as title"
+            )
+            return [dict(r) for r in result]

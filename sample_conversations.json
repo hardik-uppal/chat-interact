@@ -1,0 +1,18 @@
+[
+  {
+    "id": "1",
+    "title": "First Note",
+    "created": "2024-01-01T00:00:00Z",
+    "text": "Discussing graph databases and knowledge management."
+  },
+  {
+    "id": "2",
+    "title": "Second Note",
+    "created": "2024-01-02T00:00:00Z",
+    "text": "Thoughts about machine learning and embeddings."
+  },
+  {
+    "title": "Third Note without id",
+    "text": "Connections between graphs and embeddings."
+  }
+]
