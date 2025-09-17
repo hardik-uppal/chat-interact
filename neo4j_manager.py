@@ -325,6 +325,14 @@ class ZKNeo4jManager:
                 "CREATE CONSTRAINT tag_name IF NOT EXISTS FOR (t:Tag) REQUIRE t.name IS UNIQUE"
             )
 
+    def reset_database(self) -> None:
+        """Remove prior conversation graph artifacts before rebuilding."""
+        with self.driver.session() as session:
+            session.run("MATCH (c:Conversation) DETACH DELETE c")
+            session.run("MATCH (m:MOC) DETACH DELETE m")
+            session.run("MATCH (t:Tag) WHERE NOT (t)--() DELETE t")
+        print("Cleared existing Zettelkasten graph data from Neo4j")
+
     def upsert_conversations(self, nodes: List[Dict[str, Any]]) -> None:
         query = (
             "UNWIND $rows AS row "

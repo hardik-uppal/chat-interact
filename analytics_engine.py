@@ -662,6 +662,12 @@ class ZettelkastenAnalytics:
         for n in nodes:
             clusters.setdefault(n.get("community"), []).append(n)
 
+        # Generate labels for communities
+        community_labels = {}
+        for cid, members in clusters.items():
+            if len(members) >= 2:  # Generate labels for communities with 2+ members
+                community_labels[cid] = self.generate_community_label(members)
+
         insight_path = os.path.join(output_dir, "insights.md")
         with open(insight_path, "w", encoding="utf-8") as f:
             f.write("# Insights\n\n")
@@ -672,8 +678,11 @@ class ZettelkastenAnalytics:
             for n in bridges:
                 f.write(f"- {n['title']} ({n['id']}) BTW={n.get('btw',0):.3f}\n")
             f.write("\n## Clusters\n")
-            for cid, members in clusters.items():
-                f.write(f"- Community {cid}: {len(members)} nodes\n")
+            # Sort clusters by size (descending)
+            sorted_clusters = sorted(clusters.items(), key=lambda x: len(x[1]), reverse=True)
+            for cid, members in sorted_clusters:
+                label = community_labels.get(cid, f"Community {cid}")
+                f.write(f"- {label}: {len(members)} nodes\n")
             f.write("\n## Orphans\n")
             for n in orphans:
                 f.write(f"- {n['title']} ({n['id']})\n")
@@ -685,6 +694,59 @@ class ZettelkastenAnalytics:
             writer.writeheader()
             writer.writerows(suggestions)
 
+    def generate_community_label(self, members: list) -> str:
+        """Generate a meaningful label for a community based on its members' titles."""
+        import re
+        from collections import Counter
+        
+        # Extract keywords from titles
+        all_words = []
+        for member in members:
+            title = member.get('title', '').lower()
+            # Remove common words and extract meaningful terms
+            words = re.findall(r'\b[a-zA-Z]{3,}\b', title)
+            # Filter out common stop words
+            stop_words = {'the', 'and', 'for', 'with', 'from', 'about', 'help', 'how', 'what', 'where', 'when', 'why', 'best', 'good', 'new', 'get', 'make', 'take', 'find', 'need', 'want', 'can', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'shall'}
+            filtered_words = [w for w in words if w not in stop_words and len(w) > 3]
+            all_words.extend(filtered_words)
+        
+        # Count word frequencies
+        word_counts = Counter(all_words)
+        
+        # Get most common meaningful words
+        common_words = [word for word, count in word_counts.most_common(5) if count >= 2]
+        
+        # Create label based on patterns
+        if 'vancouver' in common_words or 'burnaby' in common_words or 'richmond' in common_words:
+            return "Vancouver & Local Activities"
+        elif any(word in common_words for word in ['birthday', 'party', 'wedding', 'celebration', 'diwali', 'gift']):
+            return "Social Events & Celebrations"
+        elif any(word in common_words for word in ['travel', 'trip', 'beach', 'hike', 'canyon', 'prague', 'dubai']):
+            return "Travel & Adventures"
+        elif any(word in common_words for word in ['resume', 'job', 'career', 'manager', 'interview', 'work']):
+            return "Career & Professional Development"
+        elif any(word in common_words for word in ['recipe', 'food', 'restaurant', 'dinner', 'cooking', 'chicken', 'breakfast']):
+            return "Food & Dining"
+        elif any(word in common_words for word in ['skin', 'health', 'treatment', 'stain', 'care', 'massage', 'acne']):
+            return "Health & Wellness"
+        elif any(word in common_words for word in ['payment', 'order', 'refund', 'account', 'card', 'bank']):
+            return "Financial & Administrative"
+        elif len(common_words) >= 2:
+            # Use top 2 words as label
+            return f"{common_words[0].title()} & {common_words[1].title()}"
+        elif len(common_words) == 1:
+            return f"{common_words[0].title()} Topics"
+        else:
+            return "Mixed Topics"
+
+    def safe_filename(self, text: str) -> str:
+        """Convert text to a safe filename."""
+        import re
+        # Remove special characters and replace spaces with hyphens
+        safe = re.sub(r'[^\w\s-]', '', text)
+        safe = re.sub(r'[-\s]+', '-', safe)
+        return safe.strip('-').lower()
+
     def write_mocs(self, output_dir: str = "reports/mocs", min_size: int = 5) -> None:
         import os
 
@@ -693,16 +755,46 @@ class ZettelkastenAnalytics:
         for n in nodes:
             clusters.setdefault(n.get("community"), []).append(n)
 
+        # Generate labels for communities
+        community_labels = {}
+        for cid, members in clusters.items():
+            if len(members) >= min_size:
+                community_labels[cid] = self.generate_community_label(members)
+
         os.makedirs(output_dir, exist_ok=True)
         index_path = os.path.join(output_dir, "_index.md")
         with open(index_path, "w", encoding="utf-8") as idx:
             idx.write("# Maps of Content\n\n")
-            for cid, members in clusters.items():
-                if len(members) < min_size:
-                    continue
-                moc_filename = f"MOC-{cid}.md"
-                idx.write(f"- [[{moc_filename}|Community {cid} ({len(members)} conversations)]]\n")
+            # Sort by community size (descending)
+            sorted_communities = sorted(
+                [(cid, members) for cid, members in clusters.items() if len(members) >= min_size],
+                key=lambda x: len(x[1]), reverse=True
+            )
+            
+            for cid, members in sorted_communities:
+                label = community_labels.get(cid, f"Community {cid}")
+                # Create filename based on label for better organization
+                safe_label = self.safe_filename(label)
+                moc_filename = f"{safe_label}.md"
+                idx.write(f"- [[{moc_filename}|{label} ({len(members)} conversations)]]\n")
+                
                 with open(os.path.join(output_dir, moc_filename), "w", encoding="utf-8") as moc:
-                    moc.write(f"# Community {cid}\n\n")
-                    for n in sorted(members, key=lambda x: x.get("pr", 0), reverse=True):
-                        moc.write(f"- {n['title']} ({n['id']})\n")
+                    moc.write(f"# {label}\n\n")
+                    moc.write(f"*Community {cid} • {len(members)} conversations*\n\n")
+                    
+                    # Group conversations by PageRank score for better organization
+                    high_pr = [n for n in members if n.get("pr", 0) > 1.0]
+                    medium_pr = [n for n in members if 0.5 <= n.get("pr", 0) <= 1.0]
+                    low_pr = [n for n in members if n.get("pr", 0) < 0.5]
+                    
+                    if high_pr:
+                        moc.write("## Key Conversations\n")
+                        for n in sorted(high_pr, key=lambda x: x.get("pr", 0), reverse=True):
+                            moc.write(f"- {n['title']} ({n['id']}) *PR: {n.get('pr', 0):.2f}*\n")
+                        moc.write("\n")
+                    
+                    if medium_pr or low_pr:
+                        moc.write("## Related Conversations\n")
+                        all_others = sorted(medium_pr + low_pr, key=lambda x: x.get("pr", 0), reverse=True)
+                        for n in all_others:
+                            moc.write(f"- {n['title']} ({n['id']})\n")

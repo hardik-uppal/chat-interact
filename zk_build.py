@@ -26,6 +26,11 @@ def load_input(path: str) -> List[Dict]:
 def main():
     parser = argparse.ArgumentParser(description="Build Zettelkasten from conversations")
     parser.add_argument("input", help="Path to conversations.json")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Clear existing conversation graph in Neo4j before building",
+    )
     args = parser.parse_args()
 
     items = load_input(args.input)
@@ -39,16 +44,19 @@ def main():
     neo = ZKNeo4jManager(
         uri=os.getenv("NEO4J_URI", "bolt://localhost:7687"),
         user=os.getenv("NEO4J_USER", "neo4j"),
-        password=os.getenv("NEO4J_PASSWORD", "password"),
+        password=os.getenv("NEO4J_PASSWORD", "password123"),
     )
+    if args.reset:
+        neo.reset_database()
+
     neo.ensure_constraints()
     neo.upsert_conversations(nodes)
     neo.upsert_similarity_edges(edges)
     neo.run_gds()
 
     analytics = ZettelkastenAnalytics(neo)
-    analytics.write_insights("reports")
-    analytics.write_mocs("reports/mocs")
+    analytics.write_insights("reports1")
+    analytics.write_mocs("reports1/mocs")
 
     neo.close()
     print("Zettelkasten build complete")
